@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WiFi Debug Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns"></script>
+<style>
+  :root {
+    --bg: #1a1a2e;
+    --card: #16213e;
+    --accent: #0f3460;
+    --highlight: #e94560;
+    --text: #e0e0e0;
+    --text-dim: #8892a4;
+    --green: #00c853;
+    --yellow: #ffd600;
+    --orange: #ff9100;
+    --red: #ff1744;
+    --blue: #448aff;
+    --gray: #78909c;
+    --border: #1e2d4a;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  /* Top bar */
+  .topbar {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .topbar h1 {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #fff;
+    margin-right: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .topbar h1 .dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    display: inline-block;
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--accent);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+  .badge .label { color: var(--text-dim); }
+  .badge .value { font-weight: 600; font-variant-numeric: tabular-nums; }
+  /* Time range selector */
+  .time-selector {
+    display: flex;
+    gap: 4px;
+    background: var(--bg);
+    border-radius: 6px;
+    padding: 3px;
+  }
+  .time-selector button {
+    background: transparent;
+    border: none;
+    color: var(--text-dim);
+    padding: 4px 10px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.78rem;
+    font-weight: 500;
+    transition: all 0.2s;
+  }
+  .time-selector button.active,
+  .time-selector button:hover {
+    background: var(--accent);
+    color: #fff;
+  }
+  /* Grid layout */
+  .dashboard {
+    padding: 16px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    max-width: 1600px;
+    margin: 0 auto;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    position: relative;
+  }
+  .card.full { grid-column: 1 / -1; }
+  .card h2 {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-dim);
+    margin-bottom: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .chart-wrap {
+    position: relative;
+    width: 100%;
+    height: 220px;
+  }
+  .chart-wrap canvas { width: 100% !important; height: 100% !important; }
+  /* Events table */
+  .events-wrap {
+    max-height: 260px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--accent) transparent;
+  }
+  .events-wrap::-webkit-scrollbar { width: 6px; }
+  .events-wrap::-webkit-scrollbar-track { background: transparent; }
+  .events-wrap::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 3px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8rem;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    background: var(--card);
+    text-align: left;
+    padding: 6px 8px;
+    color: var(--text-dim);
+    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+  }
+  td {
+    padding: 5px 8px;
+    border-bottom: 1px solid rgba(30,45,74,0.5);
+    font-variant-numeric: tabular-nums;
+  }
+  .evt-bssid_change { color: var(--highlight); }
+  .evt-channel_change { color: var(--orange); }
+  .evt-signal_drop { color: var(--red); }
+  .evt-rate_drop { color: var(--yellow); }
+  .evt-high_cca { color: #ff6e40; }
+  .evt-packet_loss { color: var(--red); }
+  .evt-default { color: var(--blue); }
+  .empty-state {
+    text-align: center;
+    color: var(--text-dim);
+    padding: 40px;
+    font-size: 0.9rem;
+  }
+  @media (max-width: 900px) {
+    .dashboard { grid-template-columns: 1fr; }
+    .card.full { grid-column: 1; }
+  }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <h1><span class="dot" id="statusDot"></span> WiFi Debug Monitor</h1>
+  <div class="badge"><span class="label">RSSI</span><span class="value" id="badgeRSSI">—</span></div>
+  <div class="badge"><span class="label">SNR</span><span class="value" id="badgeSNR">—</span></div>
+  <div class="badge"><span class="label">Channel</span><span class="value" id="badgeChannel">—</span></div>
+  <div class="badge"><span class="label">BSSID</span><span class="value" id="badgeBSSID">—</span></div>
+  <div class="badge"><span class="label">Tx Rate</span><span class="value" id="badgeTxRate">—</span></div>
+  <div class="time-selector" id="timeSelector">
+    <button data-minutes="5">5m</button>
+    <button data-minutes="15">15m</button>
+    <button data-minutes="30">30m</button>
+    <button data-minutes="60" class="active">1h</button>
+    <button data-minutes="240">4h</button>
+    <button data-minutes="1440">24h</button>
+  </div>
+</div>
+
+<div class="dashboard">
+  <!-- Row 1 -->
+  <div class="card">
+    <h2>RSSI / Noise / SNR</h2>
+    <div class="chart-wrap"><canvas id="chartSignal"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>Tx Rate (Mbps)</h2>
+    <div class="chart-wrap"><canvas id="chartTxRate"></canvas></div>
+  </div>
+  <!-- Row 2 -->
+  <div class="card">
+    <h2>CCA – Channel Congestion %</h2>
+    <div class="chart-wrap"><canvas id="chartCCA"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>Ping RTT (ms)</h2>
+    <div class="chart-wrap"><canvas id="chartPing"></canvas></div>
+  </div>
+  <!-- Row 3 -->
+  <div class="card">
+    <h2>BSSID / Channel Changes</h2>
+    <div class="chart-wrap"><canvas id="chartBSSID"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>Events Log</h2>
+    <div class="events-wrap" id="eventsWrap">
+      <table>
+        <thead><tr><th>Time</th><th>Type</th><th>Message</th></tr></thead>
+        <tbody id="eventsBody"></tbody>
+      </table>
+    </div>
+  </div>
+  <!-- Bottom -->
+  <div class="card full">
+    <h2>Tx Retransmit Count</h2>
+    <div class="chart-wrap"><canvas id="chartRetrans"></canvas></div>
+  </div>
+</div>
+
+<script>
+// ── Globals ──
+let selectedMinutes = 60;
+let charts = {};
+
+const COLORS = {
+  blue: '#448aff', gray: '#78909c', green: '#00c853',
+  yellow: '#ffd600', orange: '#ff9100', red: '#ff1744',
+  highlight: '#e94560', accent: '#0f3460', snr: 'rgba(68,138,255,0.12)',
+  ccaFill: 'rgba(255,152,0,0.25)', ccaRed: 'rgba(255,23,68,0.35)',
+  retrans: 'rgba(233,69,96,0.7)'
+};
+
+function rssiColor(v) {
+  if (v == null) return COLORS.gray;
+  if (v > -50) return COLORS.green;
+  if (v > -65) return COLORS.yellow;
+  if (v > -75) return COLORS.orange;
+  return COLORS.red;
+}
+
+function parseTS(s) { return new Date(s.replace(' ', 'T')); }
+
+const commonScales = {
+  x: {
+    type: 'time',
+    time: { tooltipFormat: 'HH:mm:ss', displayFormats: { second: 'HH:mm:ss', minute: 'HH:mm', hour: 'HH:mm' }},
+    ticks: { color: '#8892a4', maxTicksLimit: 8, font: { size: 10 } },
+    grid: { color: 'rgba(30,45,74,0.5)' }
+  }
+};
+function yAxis(id, label, min, max, color) {
+  return {
+    [id]: {
+      position: id === 'y' ? 'left' : 'right',
+      title: { display: true, text: label, color: '#8892a4', font: { size: 10 } },
+      min, max,
+      ticks: { color: color || '#8892a4', font: { size: 10 } },
+      grid: { color: id === 'y' ? 'rgba(30,45,74,0.5)' : 'transparent' }
+    }
+  };
+}
+const defaultPlugins = {
+  legend: { labels: { color: '#e0e0e0', boxWidth: 10, font: { size: 11 } } },
+  tooltip: { mode: 'index', intersect: false, backgroundColor: '#16213e', titleColor: '#fff', bodyColor: '#e0e0e0', borderColor: '#1e2d4a', borderWidth: 1 }
+};
+const commonOpts = { responsive: true, maintainAspectRatio: false, animation: { duration: 300 }, interaction: { mode: 'index', intersect: false } };
+
+// ── Chart initialization ──
+function initCharts() {
+  // Signal chart
+  charts.signal = new Chart(document.getElementById('chartSignal'), {
+    type: 'line',
+    data: {
+      datasets: [
+        { label: 'RSSI (dBm)', data: [], borderColor: COLORS.blue, backgroundColor: 'transparent', borderWidth: 2, pointRadius: 0, tension: 0.3, yAxisID: 'y' },
+        { label: 'Noise (dBm)', data: [], borderColor: COLORS.gray, backgroundColor: 'transparent', borderWidth: 1.5, pointRadius: 0, borderDash: [4,3], tension: 0.3, yAxisID: 'y' },
+        { label: 'SNR (dB)', data: [], borderColor: 'rgba(68,138,255,0.4)', backgroundColor: COLORS.snr, borderWidth: 1, pointRadius: 0, tension: 0.3, fill: true, yAxisID: 'y1' }
+      ]
+    },
+    options: { ...commonOpts, plugins: defaultPlugins, scales: { ...commonScales, ...yAxis('y','dBm',-100,-20), ...yAxis('y1','SNR',0,70,COLORS.blue) } }
+  });
+
+  // Tx Rate
+  charts.txRate = new Chart(document.getElementById('chartTxRate'), {
+    type: 'line',
+    data: {
+      datasets: [{ label: 'Tx Rate', data: [], borderColor: COLORS.green, backgroundColor: 'rgba(0,200,83,0.1)', borderWidth: 2, pointRadius: 0, tension: 0.3, fill: true,
+        segment: {
+          borderColor: ctx => {
+            const v = ctx.p1.parsed.y;
+            if (v >= 800) return COLORS.green;
+            if (v >= 400) return COLORS.yellow;
+            if (v >= 100) return COLORS.orange;
+            return COLORS.red;
+          }
+        }
+      }]
+    },
+    options: { ...commonOpts, plugins: defaultPlugins, scales: { ...commonScales, ...yAxis('y','Mbps',0,null) } }
+  });
+
+  // CCA
+  charts.cca = new Chart(document.getElementById('chartCCA'), {
+    type: 'line',
+    data: {
+      datasets: [
+        { label: 'CCA %', data: [], borderColor: COLORS.orange, backgroundColor: COLORS.ccaFill, borderWidth: 2, pointRadius: 0, tension: 0.3, fill: true,
+          segment: {
+            borderColor: ctx => ctx.p1.parsed.y > 40 ? COLORS.red : COLORS.orange,
+            backgroundColor: ctx => ctx.p1.parsed.y > 40 ? COLORS.ccaRed : COLORS.ccaFill
+          }
+        },
+        { label: '> 40% (congested)', data: [], borderColor: COLORS.red, backgroundColor: COLORS.ccaRed, borderWidth: 2, pointRadius: 0 }
+      ]
+    },
+    options: {
+      ...commonOpts, plugins: {
+        ...defaultPlugins,
+        annotation: undefined // placeholder
+      },
+      scales: { ...commonScales, ...yAxis('y','%',0,100) }
+    }
+  });
+
+  // Ping
+  charts.ping = new Chart(document.getElementById('chartPing'), {
+    type: 'line',
+    data: {
+      datasets: [
+        { label: 'Gateway (192.168.4.1)', data: [], borderColor: '#4fc3f7', backgroundColor: 'rgba(79,195,247,0.08)', borderWidth: 2, pointRadius: 0, tension: 0.3, fill: false },
+        { label: 'Internet (8.8.8.8)', data: [], borderColor: COLORS.blue, backgroundColor: 'rgba(68,138,255,0.08)', borderWidth: 2, pointRadius: 0, tension: 0.3, fill: false },
+        { label: 'Packet Loss', data: [], borderColor: COLORS.red, backgroundColor: COLORS.red, pointRadius: 6, pointStyle: 'crossRot', showLine: false, pointBorderWidth: 2 }
+      ]
+    },
+    options: { ...commonOpts, plugins: defaultPlugins, scales: { ...commonScales, ...yAxis('y','ms',0,null) } }
+  });
+
+  // BSSID changes
+  charts.bssid = new Chart(document.getElementById('chartBSSID'), {
+    type: 'line',
+    data: {
+      datasets: [
+        { label: 'RSSI', data: [], borderColor: COLORS.blue, borderWidth: 2, pointRadius: 0, tension: 0.3, fill: false },
+        { label: 'BSSID Change', data: [], borderColor: COLORS.red, backgroundColor: COLORS.red, pointRadius: 8, pointStyle: 'triangle', showLine: false, pointBorderWidth: 2 },
+        { label: 'Channel Change', data: [], borderColor: COLORS.orange, backgroundColor: COLORS.orange, pointRadius: 8, pointStyle: 'rectRot', showLine: false, pointBorderWidth: 2 }
+      ]
+    },
+    options: { ...commonOpts, plugins: defaultPlugins, scales: { ...commonScales, ...yAxis('y','RSSI (dBm)',-100,-20) } }
+  });
+
+  // Retransmit
+  charts.retrans = new Chart(document.getElementById('chartRetrans'), {
+    type: 'bar',
+    data: {
+      datasets: [{ label: 'Tx Retransmits', data: [], backgroundColor: COLORS.retrans, borderColor: COLORS.highlight, borderWidth: 1, borderRadius: 2, barPercentage: 0.8 }]
+    },
+    options: { ...commonOpts, plugins: defaultPlugins, scales: { ...commonScales, ...yAxis('y','Count',0,null) } }
+  });
+}
+
+// ── Data fetching ──
+async function fetchJSON(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+
+function updateDataset(chart, idx, newData) {
+  const ds = chart.data.datasets[idx];
+  ds.data = newData;
+}
+
+async function refreshAll() {
+  const m = selectedMinutes;
+  const [samplesRes, eventsRes, pingsRes, statusRes] = await Promise.all([
+    fetchJSON(`/api/samples?minutes=${m}`),
+    fetchJSON(`/api/events?minutes=${m}`),
+    fetchJSON(`/api/pings?minutes=${m}`),
+    fetchJSON('/api/status')
+  ]);
+
+  // Status badges
+  if (statusRes) {
+    const rVal = statusRes.rssi;
+    const el = document.getElementById('badgeRSSI');
+    el.textContent = rVal != null ? `${rVal} dBm` : '—';
+    el.style.color = rssiColor(rVal);
+    document.getElementById('badgeSNR').textContent = statusRes.snr != null ? `${statusRes.snr} dB` : '—';
+    document.getElementById('badgeChannel').textContent = statusRes.channel ?? '—';
+    document.getElementById('badgeBSSID').textContent = statusRes.bssid ?? '—';
+    document.getElementById('badgeTxRate').textContent = statusRes.tx_rate != null ? `${statusRes.tx_rate} Mbps` : '—';
+    document.getElementById('statusDot').style.background = rVal != null ? COLORS.green : COLORS.red;
+  }
+
+  // Samples charts
+  const samples = samplesRes?.samples || [];
+  if (samples.length) {
+    const rssiData = [], noiseData = [], snrData = [], txData = [], ccaData = [], retransData = [], bssidLine = [];
+    samples.forEach(s => {
+      const t = parseTS(s.timestamp);
+      rssiData.push({ x: t, y: s.rssi });
+      noiseData.push({ x: t, y: s.noise });
+      snrData.push({ x: t, y: s.snr });
+      txData.push({ x: t, y: s.tx_rate });
+      ccaData.push({ x: t, y: s.cca });
+      retransData.push({ x: t, y: s.tx_retrans });
+      bssidLine.push({ x: t, y: s.rssi });
+    });
+    updateDataset(charts.signal, 0, rssiData);
+    updateDataset(charts.signal, 1, noiseData);
+    updateDataset(charts.signal, 2, snrData);
+    updateDataset(charts.txRate, 0, txData);
+    updateDataset(charts.cca, 0, ccaData);
+    updateDataset(charts.retrans, 0, retransData);
+    updateDataset(charts.bssid, 0, bssidLine);
+  } else {
+    [charts.signal, charts.txRate, charts.cca, charts.retrans].forEach(c => c.data.datasets.forEach(ds => ds.data = []));
+    charts.bssid.data.datasets.forEach(ds => ds.data = []);
+  }
+
+  // Events → BSSID change markers + table
+  const events = eventsRes?.events || [];
+  // Find RSSI at closest sample for a given event timestamp
+  function closestRSSI(evtTimestamp) {
+    const et = parseTS(evtTimestamp).getTime();
+    let best = -60, minDiff = Infinity;
+    samples.forEach(s => {
+      const diff = Math.abs(parseTS(s.timestamp).getTime() - et);
+      if (diff < minDiff) { minDiff = diff; best = s.rssi; }
+    });
+    return best;
+  }
+  const bssidMarkers = events
+    .filter(e => e.event_type === 'bssid_change')
+    .map(e => ({ x: parseTS(e.timestamp), y: closestRSSI(e.timestamp) }));
+  const channelMarkers = events
+    .filter(e => e.event_type === 'channel_change')
+    .map(e => ({ x: parseTS(e.timestamp), y: closestRSSI(e.timestamp) }));
+  updateDataset(charts.bssid, 1, bssidMarkers);
+  updateDataset(charts.bssid, 2, channelMarkers);
+
+  // Events table
+  const tbody = document.getElementById('eventsBody');
+  if (events.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No events</td></tr>';
+  } else {
+    const sorted = [...events].sort((a, b) => parseTS(b.timestamp) - parseTS(a.timestamp));
+    tbody.innerHTML = sorted.map(e => {
+      const cls = 'evt-' + (e.event_type || 'default');
+      const time = e.timestamp.split(' ')[1] || e.timestamp;
+      return `<tr><td>${time}</td><td class="${cls}">${e.event_type}</td><td>${e.message}</td></tr>`;
+    }).join('');
+  }
+
+  // Pings - split by target
+  const pings = pingsRes?.pings || [];
+  if (pings.length) {
+    const gwData = [], inetData = [], lossData = [];
+    pings.forEach(p => {
+      const t = parseTS(p.timestamp);
+      if (p.target === '192.168.4.1') {
+        gwData.push({ x: t, y: p.rtt_ms });
+      } else {
+        inetData.push({ x: t, y: p.rtt_ms });
+      }
+      if (p.lost > 0) {
+        lossData.push({ x: t, y: p.rtt_ms || 0 });
+      }
+    });
+    updateDataset(charts.ping, 0, gwData);
+    updateDataset(charts.ping, 1, inetData);
+    updateDataset(charts.ping, 2, lossData);
+  } else {
+    charts.ping.data.datasets.forEach(ds => ds.data = []);
+  }
+
+  // Update all charts
+  Object.values(charts).forEach(c => c.update());
+}
+
+// ── Time selector ──
+document.getElementById('timeSelector').addEventListener('click', e => {
+  if (e.target.tagName !== 'BUTTON') return;
+  document.querySelectorAll('.time-selector button').forEach(b => b.classList.remove('active'));
+  e.target.classList.add('active');
+  selectedMinutes = parseInt(e.target.dataset.minutes, 10);
+  refreshAll();
+});
+
+// ── Init ──
+initCharts();
+refreshAll();
+setInterval(refreshAll, 5000);
+</script>
+</body>
+</html>
