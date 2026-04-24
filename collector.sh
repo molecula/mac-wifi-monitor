@@ -8,7 +8,12 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DB="${WIFI_DEBUG_DB:-$SCRIPT_DIR/data/wifi.db}"
 SAMPLE_INTERVAL=5
-PING_TARGETS=("192.168.4.1" "8.8.8.8")
+PING_TARGETS=("8.8.8.8")
+
+# ---- Dynamic gateway detection ----
+get_gateway() {
+  route -n get default 2>/dev/null | awk '/gateway:/{print $2}'
+}
 
 mkdir -p "$(dirname "$DB")"
 
@@ -112,6 +117,30 @@ ping_one() {
   done
 }
 
+# ---- Gateway ping sampler (re-detects gateway each cycle) ----
+ping_gateway() {
+  local current_gw=""
+  while true; do
+    local gw
+    gw=$(get_gateway)
+    if [ -n "$gw" ]; then
+      if [ -n "$current_gw" ] && [ "$gw" != "$current_gw" ]; then
+        echo "[collector] GATEWAY CHANGE: $current_gw -> $gw"
+        sqlite3 "$DB" "INSERT INTO events (event_type, message) VALUES ('gateway_change', 'Gateway changed from $current_gw to $gw');" 2>/dev/null || true
+      fi
+      current_gw="$gw"
+      local result rtt
+      if result=$(ping -c 1 -t 2 "$gw" 2>/dev/null); then
+        rtt=$(echo "$result" | grep 'time=' | grep -oE 'time=[0-9.]+' | cut -d= -f2)
+        sqlite3 "$DB" "INSERT INTO pings (target, rtt_ms, lost) VALUES ('gateway:$gw', ${rtt:-0}, 0);" 2>/dev/null
+      else
+        sqlite3 "$DB" "INSERT INTO pings (target, rtt_ms, lost) VALUES ('gateway:$gw', 0, 1);" 2>/dev/null
+      fi
+    fi
+    sleep 1
+  done
+}
+
 # ---- Airportd log event watcher (runs in background) ----
 event_watcher() {
   log stream \
@@ -157,6 +186,9 @@ cleanup() {
 
 # ---- Main ----
 trap 'echo "[collector] Shutting down..."; kill $(jobs -p) 2>/dev/null; exit 0' INT TERM
+
+echo "[collector] Starting gateway ping loop (auto-detects gateway)..."
+ping_gateway &
 
 for t in "${PING_TARGETS[@]}"; do
   echo "[collector] Starting ping loop for $t..."

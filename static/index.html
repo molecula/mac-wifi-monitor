@@ -349,7 +349,7 @@ function initCharts() {
     type: 'line',
     data: {
       datasets: [
-        { label: 'Gateway (192.168.4.1)', data: [], borderColor: '#4fc3f7', backgroundColor: 'rgba(79,195,247,0.08)', borderWidth: 2, pointRadius: 0, tension: 0.3, fill: false },
+        { label: 'Gateway', data: [], borderColor: '#4fc3f7', backgroundColor: 'rgba(79,195,247,0.08)', borderWidth: 2, pointRadius: 0, tension: 0.3, fill: false },
         { label: 'Internet (8.8.8.8)', data: [], borderColor: COLORS.blue, backgroundColor: 'rgba(68,138,255,0.08)', borderWidth: 2, pointRadius: 0, tension: 0.3, fill: false },
         { label: 'Packet Loss', data: [], borderColor: COLORS.red, backgroundColor: COLORS.red, pointRadius: 6, pointStyle: 'crossRot', showLine: false, pointBorderWidth: 2 }
       ]
@@ -482,7 +482,7 @@ async function refreshAll() {
     const gwData = [], inetData = [], lossData = [];
     pings.forEach(p => {
       const t = parseTS(p.timestamp);
-      if (p.target === '192.168.4.1') {
+      if (p.target.startsWith('gateway:')) {
         gwData.push({ x: t, y: p.rtt_ms });
       } else {
         inetData.push({ x: t, y: p.rtt_ms });
